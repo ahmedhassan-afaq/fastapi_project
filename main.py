@@ -94,7 +94,11 @@ async def root():
             "download_presigned_url": "/api/v1/download/presigned-url",
             "file_info": "/api/v1/file/{file_key}",
             "delete_file": "/api/v1/file/{file_key}",
-            "config": "/api/v1/config"
+            "config": "/api/v1/config",
+            "list_deleted_files": "/api/v1/files/deleted",
+            "restore_file": "/api/v1/files/{file_key}/restore",
+            "permanent_delete": "/api/v1/files/{file_key}/permanent",
+            "file_versions": "/api/v1/files/{file_key}/versions"
         }
     }
 

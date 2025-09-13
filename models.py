@@ -101,7 +101,7 @@ class ErrorResponse(BaseModel):
     
     detail: str = Field(..., description="Error message")
     error_code: Optional[str] = Field(None, description="Error code")
-    timestamp: datetime = Field(default_factory=datetime.utcnow, description="Error timestamp")
+    timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat(), description="Error timestamp")
 
 
 class HealthCheckResponse(BaseModel):
@@ -120,3 +120,70 @@ class AllowedFileTypesResponse(BaseModel):
     allowed_types: list = Field(..., description="List of allowed MIME types")
     max_file_size_mb: int = Field(..., description="Maximum file size in MB")
     presigned_url_expiration: int = Field(..., description="Presigned URL expiration in seconds")
+
+
+class RestoreFileResponse(BaseModel):
+    """Response model for file restoration."""
+    
+    message: str = Field(..., description="Restoration status message")
+    file_key: str = Field(..., description="S3 key of the restored file")
+    restored: bool = Field(..., description="Whether the file was successfully restored")
+
+
+class PermanentDeleteResponse(BaseModel):
+    """Response model for permanent file deletion."""
+    
+    message: str = Field(..., description="Deletion status message")
+    file_key: str = Field(..., description="S3 key of the deleted file")
+    versions_deleted: int = Field(..., description="Number of versions deleted")
+    permanently_deleted: bool = Field(..., description="Whether the file was permanently deleted")
+
+
+class DeletedFileInfo(BaseModel):
+    """Model for deleted file information."""
+    
+    id: int = Field(..., description="Database ID")
+    file_key: str = Field(..., description="S3 key of the file")
+    file_name: str = Field(..., description="Original file name")
+    content_type: str = Field(..., description="MIME type of the file")
+    file_size: Optional[int] = Field(None, description="Size of the file in bytes")
+    bucket_name: str = Field(..., description="S3 bucket name")
+    s3_version_id: Optional[str] = Field(None, description="S3 version ID of delete marker")
+    is_deleted: bool = Field(..., description="Whether the file is deleted")
+    deleted_at: Optional[datetime] = Field(None, description="Deletion timestamp")
+    created_at: datetime = Field(..., description="Creation timestamp")
+
+
+class ListDeletedFilesResponse(BaseModel):
+    """Response model for listing deleted files."""
+    
+    deleted_files: list = Field(..., description="List of deleted files")
+    count: int = Field(..., description="Number of deleted files")
+
+
+class FileVersionInfo(BaseModel):
+    """Model for file version information."""
+    
+    version_id: str = Field(..., description="S3 version ID")
+    is_latest: bool = Field(..., description="Whether this is the latest version")
+    last_modified: datetime = Field(..., description="Last modification time")
+    size: int = Field(..., description="Size of the file in bytes")
+    storage_class: str = Field(..., description="S3 storage class")
+
+
+class DeleteMarkerInfo(BaseModel):
+    """Model for delete marker information."""
+    
+    version_id: str = Field(..., description="S3 version ID of delete marker")
+    is_latest: bool = Field(..., description="Whether this is the latest delete marker")
+    last_modified: datetime = Field(..., description="Deletion timestamp")
+
+
+class FileVersionsResponse(BaseModel):
+    """Response model for file versions."""
+    
+    file_key: str = Field(..., description="S3 key of the file")
+    versions: list = Field(..., description="List of file versions")
+    delete_markers: list = Field(..., description="List of delete markers")
+    total_versions: int = Field(..., description="Total number of versions")
+    total_delete_markers: int = Field(..., description="Total number of delete markers")
