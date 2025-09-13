@@ -14,6 +14,10 @@ from models import (
     FileInfoResponse,
     HealthCheckResponse,
     AllowedFileTypesResponse,
+    RestoreFileResponse,
+    PermanentDeleteResponse,
+    ListDeletedFilesResponse,
+    FileVersionsResponse,
     ErrorResponse
 )
 from s3_service import s3_service
@@ -155,6 +159,7 @@ async def delete_file(file_key: str):
     """
     try:
         result = s3_service.delete_file(file_key=file_key)
+        print(result)
         return DeleteFileResponse(**result)
         
     except HTTPException:
@@ -166,28 +171,75 @@ async def delete_file(file_key: str):
         )
 
 
-@router.post("/file/{file_key:path}/delete", response_model=DeleteFileResponse)
-async def delete_file_post(file_key: str):
+@router.post("/files/{file_key:path}/restore", response_model=RestoreFileResponse)
+async def restore_file(file_key: str):
     """
-    Delete a file from S3 (POST method alternative).
-    
-    This is an alternative endpoint for file deletion using POST method,
-    which can be useful in some scenarios where DELETE method is not preferred.
+    Restore a deleted file by removing the delete marker.
     
     **Path Parameter:**
-    - `file_key`: S3 key of the file to delete
+    - `file_key`: S3 key of the file to restore
     
     **Response:**
-    - Deletion status and confirmation
+    - Restoration status and file information
     """
     try:
-        result = s3_service.delete_file(file_key=file_key)
-        return DeleteFileResponse(**result)
+        result = s3_service.restore_file(file_key=file_key)
+        return RestoreFileResponse(**result)
         
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(
             status_code=500,
-            detail=f"Failed to delete file: {str(e)}"
+            detail=f"Failed to restore file: {str(e)}"
         )
+
+
+@router.delete("/files/{file_key:path}/permanent", response_model=PermanentDeleteResponse)
+async def permanent_delete_file(file_key: str):
+    """
+    Permanently delete a file and all its versions.
+    
+    **Path Parameter:**
+    - `file_key`: S3 key of the file to permanently delete
+    
+    **Response:**
+    - Permanent deletion status
+    """
+    try:
+        result = s3_service.permanent_delete(file_key=file_key)
+        return PermanentDeleteResponse(**result)
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to permanently delete file: {str(e)}"
+        )
+
+
+@router.get("/files/{file_key:path}/versions", response_model=FileVersionsResponse)
+async def get_file_versions(file_key: str):
+    """
+    Get all versions of a file including delete markers.
+    
+    **Path Parameter:**
+    - `file_key`: S3 key of the file
+    
+    **Response:**
+    - File versions and delete markers information
+    """
+    try:
+        result = s3_service.get_file_versions(file_key=file_key)
+        return FileVersionsResponse(**result)
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to get file versions: {str(e)}"
+        )
+
+

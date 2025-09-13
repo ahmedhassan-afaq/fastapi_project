@@ -1,14 +1,15 @@
 """
-S3 service module for handling file operations and presigned URLs.
+S3 service module for handling file operations and presigned URLs with versioning.
 """
 import boto3
 import uuid
 from datetime import datetime
-from typing import Dict, Optional, Any
+from typing import Dict, Optional, Any, List
 from botocore.exceptions import ClientError, NoCredentialsError
 from fastapi import HTTPException
 
 from config import settings
+from database import db_manager
 
 
 class S3Service:
@@ -81,6 +82,14 @@ class S3Service:
                     'ContentType': content_type,
                 },
                 ExpiresIn=settings.presigned_url_expiration
+            )
+            
+            # Store file record in database (will be updated with version_id after upload)
+            db_manager.create_file_record(
+                file_key=file_key,
+                file_name=file_name,
+                content_type=content_type,
+                file_size=file_size
             )
             
             return {
@@ -160,7 +169,7 @@ class S3Service:
     
     def delete_file(self, file_key: str) -> Dict[str, Any]:
         """
-        Delete a file from S3.
+        Soft delete a file using S3 versioning (creates delete marker).
         
         Args:
             file_key: S3 key of the file to delete
@@ -172,17 +181,47 @@ class S3Service:
             HTTPException: If file deletion fails
         """
         try:
-            self.s3_client.delete_object(
+            # First check if file exists in S3
+            try:
+                s3_response = self.s3_client.head_object(Bucket=self.bucket_name, Key=file_key)
+            except ClientError as e:
+                if e.response['Error']['Code'] == 'NoSuchKey':
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"File with key '{file_key}' not found in S3"
+                    )
+                raise
+            
+            # Check if file exists in database
+            file_record = db_manager.get_file_by_key(file_key)
+            
+            if file_record and file_record['is_deleted']:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"File with key '{file_key}' is already deleted"
+                )
+            
+            # Delete object (creates delete marker with versioning)
+            response = self.s3_client.delete_object(
                 Bucket=self.bucket_name,
                 Key=file_key
             )
             
+            # Get the version ID of the delete marker
+            delete_marker_version_id = response.get('VersionId')
+            
+            # Mark as deleted in database
+            db_manager.mark_file_deleted(file_key, delete_marker_version_id)
+            
             return {
-                "message": "File deleted successfully",
+                "message": "File deleted successfully (soft delete)",
                 "file_key": file_key,
+                "delete_marker_version_id": delete_marker_version_id,
                 "deleted": True
             }
             
+        except HTTPException:
+            raise
         except ClientError as e:
             raise HTTPException(
                 status_code=500,
@@ -234,6 +273,262 @@ class S3Service:
                     status_code=500,
                     detail=f"Failed to get file info: {str(e)}"
                 )
+        except Exception as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Unexpected error: {str(e)}"
+            )
+    
+    def restore_file(self, file_key: str) -> Dict[str, Any]:
+        """
+        Restore a file by removing the delete marker.
+        
+        Args:
+            file_key: S3 key of the file to restore
+            
+        Returns:
+            Dictionary with restoration status
+            
+        Raises:
+            HTTPException: If file restoration fails
+        """
+        try:
+            # Check if file exists in database and is deleted
+            file_record = db_manager.get_file_by_key(file_key)
+            if not file_record:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"File with key '{file_key}' not found"
+                )
+            
+            if not file_record['is_deleted']:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"File with key '{file_key}' is not deleted"
+                )
+            
+            # Get object versions to find the delete marker
+            response = self.s3_client.list_object_versions(
+                Bucket=self.bucket_name,
+                Prefix=file_key
+            )
+            
+            # Find the delete marker for this specific key
+            delete_marker = None
+            for version in response.get('DeleteMarkers', []):
+                if version['Key'] == file_key:
+                    delete_marker = version
+                    break
+            
+            if not delete_marker:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"No delete marker found for file '{file_key}'"
+                )
+            
+            # Remove the delete marker
+            self.s3_client.delete_object(
+                Bucket=self.bucket_name,
+                Key=file_key,
+                VersionId=delete_marker['VersionId']
+            )
+            
+            # Mark as restored in database
+            db_manager.restore_file(file_key)
+            
+            return {
+                "message": "File restored successfully",
+                "file_key": file_key,
+                "restored": True
+            }
+            
+        except HTTPException:
+            raise
+        except ClientError as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to restore file: {str(e)}"
+            )
+        except Exception as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Unexpected error: {str(e)}"
+            )
+            """
+        List all deleted files.
+        
+        Args:
+            limit: Maximum number of files to return
+            
+        Returns:
+            Dictionary with list of deleted files
+            
+        Raises:
+            HTTPException: If listing fails
+        """
+        try:
+            deleted_files = db_manager.get_deleted_files(limit=limit)
+            
+            return {
+                "deleted_files": deleted_files,
+                "count": len(deleted_files)
+            }
+            
+        except Exception as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to list deleted files: {str(e)}"
+            )
+    
+    def permanent_delete(self, file_key: str) -> Dict[str, Any]:
+        """
+        Permanently delete a file and all its versions.
+        
+        Args:
+            file_key: S3 key of the file to permanently delete
+            
+        Returns:
+            Dictionary with deletion status
+            
+        Raises:
+            HTTPException: If permanent deletion fails
+        """
+        try:
+            # Check if file exists in database
+            file_record = db_manager.get_file_by_key(file_key)
+            if not file_record:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"File with key '{file_key}' not found"
+                )
+            
+            # Get all versions of the object
+            response = self.s3_client.list_object_versions(
+                Bucket=self.bucket_name,
+                Prefix=file_key
+            )
+            
+            # Delete all versions and delete markers
+            versions_to_delete = []
+            
+            # Add object versions
+            for version in response.get('Versions', []):
+                if version['Key'] == file_key:
+                    versions_to_delete.append({
+                        'Key': version['Key'],
+                        'VersionId': version['VersionId']
+                    })
+            
+            # Add delete markers
+            for delete_marker in response.get('DeleteMarkers', []):
+                if delete_marker['Key'] == file_key:
+                    versions_to_delete.append({
+                        'Key': delete_marker['Key'],
+                        'VersionId': delete_marker['VersionId']
+                    })
+            
+            if not versions_to_delete:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"No versions found for file '{file_key}'"
+                )
+            
+            # Delete all versions
+            if len(versions_to_delete) == 1:
+                # Single version
+                self.s3_client.delete_object(
+                    Bucket=self.bucket_name,
+                    Key=versions_to_delete[0]['Key'],
+                    VersionId=versions_to_delete[0]['VersionId']
+                )
+            else:
+                # Multiple versions - use batch delete
+                delete_objects = {
+                    'Objects': versions_to_delete
+                }
+                self.s3_client.delete_objects(
+                    Bucket=self.bucket_name,
+                    Delete=delete_objects
+                )
+            
+            # Remove from database
+            db_manager.delete_file_record(file_key)
+            
+            return {
+                "message": "File permanently deleted",
+                "file_key": file_key,
+                "versions_deleted": len(versions_to_delete),
+                "permanently_deleted": True
+            }
+            
+        except HTTPException:
+            raise
+        except ClientError as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to permanently delete file: {str(e)}"
+            )
+        except Exception as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Unexpected error: {str(e)}"
+            )
+    
+    def get_file_versions(self, file_key: str) -> Dict[str, Any]:
+        """
+        Get all versions of a file.
+        
+        Args:
+            file_key: S3 key of the file
+            
+        Returns:
+            Dictionary with file versions
+            
+        Raises:
+            HTTPException: If version listing fails
+        """
+        try:
+            response = self.s3_client.list_object_versions(
+                Bucket=self.bucket_name,
+                Prefix=file_key
+            )
+            
+            versions = []
+            delete_markers = []
+            
+            # Process object versions
+            for version in response.get('Versions', []):
+                if version['Key'] == file_key:
+                    versions.append({
+                        "version_id": version['VersionId'],
+                        "is_latest": version['IsLatest'],
+                        "last_modified": version['LastModified'],
+                        "size": version['Size'],
+                        "storage_class": version['StorageClass']
+                    })
+            
+            # Process delete markers
+            for delete_marker in response.get('DeleteMarkers', []):
+                if delete_marker['Key'] == file_key:
+                    delete_markers.append({
+                        "version_id": delete_marker['VersionId'],
+                        "is_latest": delete_marker['IsLatest'],
+                        "last_modified": delete_marker['LastModified']
+                    })
+            
+            return {
+                "file_key": file_key,
+                "versions": versions,
+                "delete_markers": delete_markers,
+                "total_versions": len(versions),
+                "total_delete_markers": len(delete_markers)
+            }
+            
+        except ClientError as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to get file versions: {str(e)}"
+            )
         except Exception as e:
             raise HTTPException(
                 status_code=500,
